@@ -1,0 +1,29 @@
+# Vivado generated output
+vivado/*/*.runs/
+vivado/*/*.cache/
+vivado/*/*.gen/
+vivado/*/*.hw/
+vivado/*/*.ip_user_files/
+vivado/*/*.sim/
+vivado/*/xsim.dir/
+vivado/*/.Xil/
+*.jou
+*.log
+*.wdb
+*.str
+*.vcd
+
+# Generated simulation output
+sim/waves/*
+!sim/waves/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
