@@ -4,11 +4,13 @@
 
 **Target FPGA:** Digilent Nexys-4 DDR (`xc7a100tcsg324-1`).
 
-**Initial data format:** Signed 16-bit Q1.15 for FFT input samples and nominal FFT data.
+**FFT architecture:** 64-point radix-2 DIF/R2SDF FFT.
 
-This document defines the numerical conventions for the initial butterfly implementation and establishes rules for the remaining FFT arithmetic.
+**Nominal data format:** Signed 16-bit Q1.15 for FFT input samples, twiddle coefficients, and narrowed FFT data.
 
-The butterfly convention is finalized for initial implementation. Complex multiplication, twiddle quantization, FFT stage scaling, and overflow behavior across the complete FFT must be verified before integration.
+This document defines the numerical conventions for the butterfly, complex multiplier, FFT stage scaling, twiddle coefficients, and subsequent magnitude calculation.
+
+The butterfly implementation and its testbench have passed the initial simulation tests. The remaining arithmetic modules must be verified against the conventions defined here before complete FFT integration.
 
 ## 2. Q1.15 Representation
 
@@ -19,16 +21,20 @@ The represented real value is:
 `real_value = signed_integer / 32768`
 
 Representable range:
+
 - Minimum: `-1.0`, stored integer `-32768`.
 - Maximum: `1.0 - 2^-15`, stored integer `32767`.
 
 Examples:
+
 - Integer `0` represents `0.0`.
 - Integer `8192` represents `0.25`.
 - Integer `16384` represents `0.5`.
 - Integer `-16384` represents `-0.5`.
 
 Positive `+1.0` cannot be represented exactly in signed Q1.15.
+
+For a signed integer with 15 fractional bits, the binary-point position must be preserved during arithmetic. The bit width alone does not determine the numerical scale.
 
 ## 3. Complex Values
 
@@ -43,9 +49,14 @@ Complex multiplication follows:
 
 `(a + jb)(c + jd) = (ac - bd) + j(ad + bc)`
 
-All products and intermediate sums must use sufficient width before rescaling.
+Therefore:
 
-## 4. Butterfly Arithmetic — Finalized for Initial Implementation
+- Real result: `ac - bd`
+- Imaginary result: `ad + bc`
+
+All products and intermediate sums must retain sufficient signed width before rescaling.
+
+## 4. Butterfly Arithmetic — Finalized
 
 The butterfly accepts two complex Q1.15 inputs:
 
@@ -71,7 +82,7 @@ All four outputs are signed 17-bit values with 15 fractional bits.
 
 The additional bit preserves the full sum or difference of any two signed 16-bit inputs.
 
-The butterfly uses explicit sign extension before arithmetic.
+The implementation explicitly sign-extends each input before performing arithmetic.
 
 ### Butterfly rules
 
@@ -82,82 +93,158 @@ The butterfly uses explicit sign extension before arithmetic.
 - No saturation.
 - No clock or reset ports; the module is combinational.
 
-The surrounding FFT stage is responsible for twiddle multiplication and any subsequent scaling or width conversion.
+The surrounding FFT stage is responsible for stage scaling, twiddle multiplication, and conversion to narrower widths.
+
+### Verification status
+
+The initial butterfly testbench covers zero, positive, negative, equal, opposite, and boundary-value inputs. All eight initial test cases passed after correcting an incorrect expected result in the testbench.
+
+The butterfly itself does not need additional narrowing or overflow handling because its 17-bit outputs accommodate the complete sum and difference of two signed 16-bit inputs.
 
 ## 5. Complex Multiplication and Product Rescaling
 
-Two signed 16-bit operands produce a signed 32-bit product. For two Q1.15 operands, the raw product has 30 fractional bits.
+The complex multiplier accepts two signed 16-bit Q1.15 complex values.
 
-For a complex multiplier, the real and imaginary results combine two such products:
+Each individual signed multiplication produces a 32-bit product with 30 fractional bits:
 
-- Real result: `ac - bd`
-- Imaginary result: `ad + bc`
+- `ac`
+- `bd`
+- `ad`
+- `bc`
 
-The implementation must explicitly define:
+The real and imaginary intermediate results are:
 
-- Intermediate product widths.
-- Intermediate sum/difference widths.
-- The bit slice used when converting a product back to the chosen output format.
-- Whether rounding is applied.
-- How negative values are rounded.
-- How out-of-range results are handled.
+- `real_product = ac - bd`
+- `imag_product = ad + bc`
 
-**Current status:** Complex multiplier output width, product slicing, rounding, and overflow behavior remain to be finalized before implementing the multiplier.
+The combined intermediate results must use sufficient signed width. A 33-bit signed intermediate is sufficient for the sum or difference of two full-range signed 32-bit products.
 
-Do not assume the butterfly's 17-bit output convention automatically applies to the complex multiplier.
+### Conversion back to Q1.15
+
+The multiplier converts its wide intermediate results from 30 fractional bits to 15 fractional bits.
+
+The conversion policy is:
+
+1. Retain full-width individual products.
+2. Combine products using sufficiently wide signed arithmetic.
+3. Round when removing 15 fractional bits.
+4. Use round-to-nearest, with exact halfway cases rounded away from zero.
+5. Saturate the result to the signed 16-bit Q1.15 range.
+
+The rounding rule must be implemented symmetrically for positive and negative values. It must not depend on an accidental consequence of an arithmetic right shift.
+
+### Saturation
+
+After rounding, clamp values outside the signed 16-bit range:
+
+- If the rounded result exceeds `32767`, return `32767`.
+- If the rounded result is less than `-32768`, return `-32768`.
+- Otherwise, return the rounded result.
+
+The implementation must avoid overflow while calculating the rounded intermediate value itself.
+
+### Multiplier interface convention
+
+The proposed complex multiplier interface is:
+
+- Inputs: four signed 16-bit Q1.15 components.
+- Outputs: two signed 16-bit Q1.15 components.
+- No stage scaling inside the multiplier.
+- Rounding and saturation occur when the wide complex product is narrowed to Q1.15.
+
+The multiplier must be verified against a bit-accurate reference before integration.
 
 ## 6. FFT Stage Scaling
 
-FFT butterfly results can grow in magnitude as they pass through multiple stages.
+A 64-point radix-2 FFT contains six stages because:
 
-Two possible approaches are:
+`log2(64) = 6`
 
-1. Scale the butterfly results at selected stages to control numerical growth.
-2. Preserve wider intermediate values and apply scaling at defined points in the pipeline.
+Butterfly results can grow in magnitude as they pass through successive stages. To manage this growth, the initial design uses fixed scaling by one bit per stage.
 
-For this project, the butterfly itself does not scale its outputs. Scaling must be performed explicitly by the surrounding stage or arithmetic logic.
+### Scaling policy
 
-The final policy must specify:
-- Where scaling occurs.
-- Whether every stage is scaled equally.
-- The resulting amplitude convention for the FFT.
-- How the Python reference model reproduces the same scaling.
+Each stage applies a factor of one-half to the butterfly sum and difference branches.
 
-**Current status:** The complete FFT stage-scaling policy is not yet finalized.
+Conceptually:
+
+`scaled_sum = sum / 2`
+
+`scaled_difference = difference / 2`
+
+For the fixed-point implementation:
+
+1. Calculate the butterfly outputs using the full 17-bit results.
+2. Divide each branch by two using the agreed signed rounding rule.
+3. Narrow the scaled result to signed 16-bit Q1.15, saturating if required.
+4. Apply the twiddle multiplication to the appropriately scaled difference branch, following the selected DIF/R2SDF data path.
+
+The exact register placement and twiddle multiplication timing must match the R2SDF architecture.
+
+**Important:** The butterfly itself remains unscaled. The stage performs scaling explicitly. The complex multiplier must not apply another stage-level division by two.
+
+### Overall amplitude convention
+
+Six factors of one-half produce an overall scale factor of:
+
+`1 / 2^6 = 1 / 64`
+
+Thus, the intended FFT output is the unscaled DFT divided by 64, subject to finite-precision effects from twiddle quantization, rounding, and saturation.
+
+This amplitude convention must be reflected in the Python reference model and the expected spectrum-display levels.
+
+### Implementation requirement
+
+The precise order of scaling and twiddle multiplication must be confirmed against the implemented R2SDF stage. The numerical convention above defines the intended stage-level behavior; it does not replace verification of the actual data path.
 
 ## 7. Overflow Policy
 
-The butterfly's widened 17-bit outputs can represent the exact sum and difference of any two signed 16-bit inputs. Therefore, its sum/difference operations do not overflow for valid 16-bit inputs.
+The design uses explicit overflow handling when converting wide intermediate values to narrower signed values.
 
-This does not eliminate overflow risks in later FFT stages, complex multiplication, magnitude calculation, or conversion back to narrower data widths.
+### Butterfly
 
-For those operations, the team must choose and document the appropriate policy:
+The butterfly uses signed 17-bit outputs, which are wide enough to represent the exact sum and difference of any two signed 16-bit inputs.
 
-- **Wraparound:** retain the selected bits, allowing the represented value to wrap.
-- **Saturation:** clamp the result to the representable minimum or maximum.
+### Complex multiplier
 
-The policy may differ between internal arithmetic operations, but every conversion must be explicit and tested.
+The complex multiplier uses full-width products and wide intermediate sums. When converting the combined result to Q1.15, it applies rounding followed by saturation.
 
-**Current status:** The full FFT overflow policy is not yet finalized.
+### FFT stages
+
+After the one-bit stage scaling and rounding, each branch is converted to signed 16-bit Q1.15 using saturation if necessary.
+
+### General rule
+
+- Do not silently discard significant bits.
+- Do not rely on wraparound as an overflow-control strategy.
+- Make every narrowing conversion explicit.
+- Verify signed arithmetic and overflow boundaries with testbenches.
+
+Saturation prevents wraparound but does not preserve information beyond the representable range. Repeated saturation can distort the spectrum, so the Python reference must track whether saturation occurs.
 
 ## 8. Twiddle Factors
 
-For the usual forward FFT convention:
+For the forward FFT convention:
 
 `W_N^k = cos(2*pi*k/N) - j*sin(2*pi*k/N)`
 
 For a 64-point FFT, the standard half-circle lookup table contains 32 unique twiddle factors.
 
-Twiddle coefficients will be stored as signed fixed-point values. The coefficient-generation and quantization method must be documented and checked against the Python reference model.
+Twiddle coefficients are stored as signed 16-bit Q1.15 values.
+
+### Quantization policy
+
+Twiddle coefficients are generated from their mathematical cosine and negative-sine values, then quantized to the nearest representable Q1.15 integer. Exact halfway cases are rounded away from zero, followed by saturation to the Q1.15 range.
 
 Important considerations:
 
-- Signed Q1.15 cannot represent positive `+1.0` exactly.
-- Special coefficients, including unity and quadrature rotations, should be handled deliberately.
-- Twiddle sign convention and table addressing must match the selected DIF FFT algorithm.
+- Positive `+1.0` is represented by `32767`.
+- Negative `-1.0` is represented exactly by `-32768`.
+- Quadrature coefficients should be encoded deliberately and verified.
+- Twiddle sign convention and table addressing must match the forward DIF FFT algorithm.
 - ROM output timing must align with the corresponding data in the R2SDF stage.
 
-**Current status:** Twiddle ROM representation, table contents, and timing are to be verified.
+The Python reference model must use the same quantized integer coefficients as the RTL. The RTL ROM contents and address mapping must be verified before FFT integration.
 
 ## 9. Magnitude Scaling
 
@@ -172,18 +259,20 @@ A lower-cost approximation is:
 The approximation is not numerically identical to the Euclidean magnitude.
 
 The magnitude module must define:
+
 - Which magnitude algorithm is used.
 - Intermediate and output widths.
 - Scaling and clipping behavior.
 - How the result maps to VGA bar height.
 
-Magnitude values must not automatically be treated as Q1.15 without documenting their scale.
+Magnitude values must not automatically be treated as Q1.15. Their scale depends on the selected algorithm, output width, and FFT stage scaling.
 
-**Current status:** Magnitude implementation and display scaling are to be finalized by the input/display owner.
+The input/display owner must verify the chosen magnitude implementation against known complex values and the expected FFT amplitude convention.
 
 ## 10. Verification Requirements
 
 ### Butterfly tests
+
 - Zero inputs.
 - Positive and negative inputs.
 - Equal inputs.
@@ -192,17 +281,32 @@ Magnitude values must not automatically be treated as Q1.15 without documenting 
 - Cases that require the 17th output bit.
 
 ### Complex multiplier tests
+
 - Known positive and negative products.
 - Real-only and imaginary-only inputs.
 - Twiddle coefficients near unity and quadrature rotations.
-- Product slicing, rounding, and overflow cases.
+- Positive and negative rounding cases.
+- Exact halfway rounding cases.
+- Maximum and minimum representable inputs.
+- Saturation at both signed 16-bit limits.
+- Comparison against a bit-accurate Python reference.
 
-### FFT tests
+### FFT stage tests
+
+- Verify the one-bit scaling rule for positive and negative values.
+- Verify rounding at stage-scaling boundaries.
+- Verify saturation and confirm whether it occurs for expected input ranges.
+- Verify twiddle alignment with the corresponding butterfly difference branch.
+
+### Complete FFT tests
+
 - Zero input.
 - Impulse input.
 - Known-bin sinusoid.
 - Sum of two known-bin sinusoids.
-- Comparison against a Python reference using matching twiddle quantization, scaling, output ordering, and arithmetic precision.
+- Comparison against a Python reference using matching twiddle quantization, stage scaling, rounding, saturation, and output ordering.
+
+Tests should distinguish expected quantization error from genuine RTL defects.
 
 ## 11. Convention Summary
 
@@ -213,9 +317,13 @@ Magnitude values must not automatically be treated as Q1.15 without documenting 
 | Butterfly output | Signed 17-bit, 15 fractional bits |
 | Butterfly arithmetic | Complex sum and difference |
 | Butterfly scaling | None |
-| Butterfly rounding/truncation | None |
-| Butterfly overflow | Avoided by widened outputs |
-| Complex multiplication | Separate module; details pending verification |
-| FFT stage scaling | Pending verification |
-| Full FFT overflow policy | Pending verification |
-| Twiddle coefficient convention | Forward FFT convention; implementation pending verification |
+| Complex multiplier inputs | Signed 16-bit Q1.15 |
+| Complex multiplier intermediates | Full-width products and wide signed sums |
+| Complex multiplier outputs | Signed 16-bit Q1.15 |
+| Product rounding | Nearest, ties away from zero |
+| Narrowing overflow | Saturation |
+| FFT stage scaling | One-bit scaling per stage |
+| Intended overall FFT scale | Unscaled DFT divided by 64 |
+| Twiddle convention | Forward FFT, Q1.15 quantization |
+| Magnitude algorithm | To be finalized by input/display owner |
+| Verification | Bit-accurate Python reference and RTL testbenches |
