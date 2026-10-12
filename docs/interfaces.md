@@ -2,49 +2,63 @@
 
 ## 1. Purpose
 
-This document is the shared contract between the FFT core, input path, display path, and integration owner.
+This document defines the shared interface contract between the FFT core, input path, display path, and integration owner.
 
-**Important:** The interfaces below are proposed conventions, not a claim that all modules have already been implemented. Before merging dependent modules, the owners must agree on port names, timing, reset behavior, and frame semantics. If an interface changes, update this file and notify the team.
+Interfaces marked **Finalized** are the conventions agreed upon for the initial implementation. Interfaces marked **Provisional** must be verified or finalized before dependent modules are integrated.
+
+If an interface changes, update this document and notify all affected team members.
 
 ## 2. Global Conventions
 
-- HDL: Verilog.
-- Target FPGA: `xc7a100tcsg324-1` on the Digilent Nexys-4 DDR.
-- FFT size: 64 complex samples per frame.
-- Intended sample/coefficient format: signed 16-bit Q1.15.
-- Clock: use the top-level board clock, with clock enables for slower sample updates where practical.
-- Signal names: `_in` and `_out` indicate direction where helpful; `_valid` marks meaningful data.
-- Do not assume data is valid on every cycle unless the module contract says so.
+- **HDL:** Verilog.
+- **Target FPGA:** `xc7a100tcsg324-1`.
+- **Board:** Digilent Nexys-4 DDR.
+- **FFT size:** 64 complex samples per frame.
+- **Input and FFT data:** Signed 16-bit Q1.15, unless explicitly documented otherwise.
+- **Clocking:** Use the board clock and clock-enable signals for slower sample rates where practical.
+- **Naming:** Use descriptive names and `_in`, `_out`, and `_valid` suffixes where helpful.
+- **Data validity:** A data value must only be consumed when its corresponding valid signal indicates that it is meaningful.
 
-## 3. Reset Contract — To Confirm
+## 3. Reset Contract
 
-The team must settle these points before integration:
+**Status: Provisional for the complete system.**
 
-- Reset signal name and polarity (for example, active-high `rst`).
-- Whether reset is synchronous or asynchronous.
-- Which state, counters, valid flags, and buffers are reset.
-- Whether outputs are guaranteed invalid until the first complete frame after reset.
+The initial system-level convention is:
 
-Recommended practice: use one consistent reset convention across the design and document any exceptions. Do not mix reset polarities without explicit inversion and documentation.
+- Reset signal: `rst`.
+- Polarity: active-high.
+- Reset behavior: synchronous reset for sequential modules.
+- Combinational modules do not require a reset.
+- Sequential modules must initialize their control state and valid flags on reset.
+
+The exact board-level reset source, reset conditioning, and reset behavior of individual modules must be verified during integration.
+
+The combinational butterfly defined in Section 6 has no clock or reset ports.
 
 ## 4. Sample Stream Contract
 
-The proposed sample-stream handshake is:
+The input path supplies a stream of real-valued samples.
 
 | Signal | Width | Meaning |
 |---|---:|---|
-| `clk` | 1 | Active clock for the module |
-| `rst` | 1 | Reset; polarity/behavior to be confirmed |
-| `sample_valid` | 1 | `sample_in` is a new accepted sample on this clock edge |
-| `sample_in` | 16 | Signed real-valued input sample in Q1.15 |
+| `clk` | 1 | Active system clock |
+| `rst` | 1 | Active-high reset for sequential logic |
+| `sample_valid` | 1 | `sample_in` contains a new sample accepted on this clock edge |
+| `sample_in` | 16 | Signed Q1.15 real-valued input sample |
 
-For the first synthetic-tone demonstration, the input is real-valued, so the imaginary input to the FFT can be treated as zero internally or provided as a separate zero-valued signal, depending on the chosen FFT interface.
+The initial synthetic-tone input is real-valued. The FFT's imaginary input component is therefore zero for each input sample.
 
-The sample controller must define whether a frame begins automatically every 64 accepted samples or uses an explicit `frame_start` signal. Do not count invalid cycles as samples.
+A sample is accepted only on a rising clock edge where `sample_valid` is high and reset is inactive.
 
-## 5. Proposed FFT Core Boundary
+One frame contains 64 accepted samples. The sample controller and FFT core must agree on frame boundaries and on the behavior when valid samples are separated by invalid cycles.
 
-A possible streaming interface is shown below. This is a proposal to discuss, not a finalized module declaration.
+**Status:** The exact frame-start mechanism and supported input cadence remain provisional until the FFT architecture and controller are implemented and tested.
+
+## 5. FFT Core Boundary
+
+The intended FFT core is a 64-point radix-2 DIF FFT implemented using an R2SDF pipeline.
+
+The proposed external data interface is:
 
 ```verilog
 module fft64_core (
@@ -62,59 +76,135 @@ module fft64_core (
 );
 ```
 
-The team must decide and document:
-- Whether the core accepts a continuous stream or only one sample per specified interval.
-- Whether an explicit `frame_start` input is needed.
+This declaration is a **proposed interface**, not a verified implementation.
+
+Before finalizing it, the FFT owner must verify:
+
+- Whether the core accepts one sample every clock or supports gaps between valid samples.
+- Whether a `frame_start` input is necessary.
 - Whether `output_valid` marks each individual FFT bin.
-- Whether `output_bin` is provided by the core or inferred by downstream logic.
-- Whether output bins are bit-reversed or natural-order.
+- How `output_bin` is generated.
 - Whether a `frame_done` signal is needed.
-- Pipeline latency and behavior when samples are not valid.
+- The output latency and frame association.
+- The scaling and numerical range of the 16-bit outputs.
+- The FFT output ordering.
 
-Do not use this example declaration unchanged until the FFT owner has confirmed the implementation supports the contract.
+If the core requires a different interface, update this contract before integration.
 
-## 6. FFT Output Ordering and Frame Semantics
+## 6. Butterfly Module Interface
 
-For a radix-2 DIF FFT, the usual output order is bit-reversed. The team must choose one of these approaches:
+**Status: Finalized for the initial combinational implementation.**
 
-1. The FFT core reorders bins to natural order; or
-2. The core emits bit-reversed bins and the spectrum-buffer/display path maps each bin to its correct index.
+The butterfly calculates the complex sum and difference of two complex inputs:
 
-Choose one approach and test it with a known-bin sinusoid. Document the choice here once implemented.
+\[
+U=A+B,\qquad V=A-B
+\]
 
-A frame contains 64 accepted input samples. The design must specify how output samples are associated with frames and when the first valid output appears. Do not infer exact latency from the number of stages alone; verify it in simulation.
+The module does not perform twiddle multiplication. That operation belongs in `complex_mult.v`.
 
-## 7. Display Interface
+### Verilog interface
 
-Proposed logical signals between the spectrum data path and VGA renderer:
+```verilog
+module butterfly (
+    input  wire signed [15:0] a_real,
+    input  wire signed [15:0] a_imag,
+    input  wire signed [15:0] b_real,
+    input  wire signed [15:0] b_imag,
+
+    output wire signed [16:0] sum_real,
+    output wire signed [16:0] sum_imag,
+    output wire signed [16:0] diff_real,
+    output wire signed [16:0] diff_imag
+);
+```
+
+### Butterfly conventions
+
+- Inputs are signed 16-bit Q1.15 values.
+- Outputs are signed 17-bit values with 15 fractional bits.
+- The output width preserves the full sum and difference of any two signed 16-bit inputs.
+- No rounding, truncation, saturation, or scaling is performed.
+- The module is combinational and has no clock or reset ports.
+- The surrounding FFT stage is responsible for subsequent twiddle multiplication and any required scaling.
+
+The implementation must use explicit sign extension before arithmetic.
+
+## 7. FFT Output Ordering and Frame Semantics
+
+A radix-2 DIF FFT commonly produces frequency bins in bit-reversed order.
+
+The implementation will use one of the following approaches:
+
+1. Reorder bins to natural frequency order inside the FFT core; or
+2. Preserve bit-reversed output order and map each bin to the appropriate display-buffer address.
+
+The final choice must be documented after the FFT architecture is verified.
+
+The implementation must also define:
+
+- The first valid output cycle after a frame is accepted.
+- The number and ordering of valid output bins per frame.
+- The behavior when input samples contain gaps.
+- Whether frame boundaries require an explicit signal.
+
+The actual pipeline latency must be measured in simulation rather than inferred from the number of stages.
+
+## 8. Display Interface
+
+The proposed logical signals between the spectrum data path and VGA renderer are:
 
 | Signal | Suggested width | Meaning |
 |---|---:|---|
 | `bin_write_en` | 1 | Write a magnitude value into the spectrum buffer |
-| `bin_write_addr` | 6 | FFT bin index, 0–63 |
+| `bin_write_addr` | 6 | Spectrum-buffer address, 0–63 |
 | `bin_magnitude` | 16 | Scaled magnitude value |
 | `pixel_x` | 10 | Horizontal pixel coordinate |
 | `pixel_y` | 10 | Vertical pixel coordinate |
-| `video_active` | 1 | Pixel lies inside the visible region |
-| `hsync` | 1 | Horizontal synchronization output |
-| `vsync` | 1 | Vertical synchronization output |
-| `red`, `green`, `blue` | TBD | RGB channel widths; decide based on board/VGA output wiring |
+| `video_active` | 1 | Pixel is within the visible display area |
+| `hsync` | 1 | Horizontal synchronization |
+| `vsync` | 1 | Vertical synchronization |
+| `red`, `green`, `blue` | TBD | RGB output channels |
 
-These are logical suggestions. Actual RGB widths and physical pin mappings must match the Nexys-4 DDR board and selected XDC constraints.
+The target display mode is 640 × 480.
 
-## 8. Fixed-Point Interface Rules
+Actual RGB widths, synchronization polarity, timing, and physical pin mappings must match the selected Nexys-4 DDR VGA implementation and XDC constraints.
 
-- All FFT real and imaginary samples use signed 16-bit values unless a module explicitly documents a wider internal result.
-- Declare signed values with `signed`; verify expression sizing and sign extension in Verilog.
-- Twiddle factors use the same documented convention.
-- Product widths, rounding/truncation, stage scaling, and overflow behavior are defined in `fixed_point.md`.
-- Magnitude output is not automatically Q1.15; its scale and clipping range must be documented separately.
+The spectrum buffer must account for the FFT's selected output ordering.
 
-## 9. Interface Change Procedure
+## 9. Fixed-Point Interface Rules
+
+- FFT input samples and nominal FFT outputs use signed 16-bit Q1.15 values.
+- Internal modules may use wider signed values when needed to preserve precision or prevent overflow.
+- The butterfly inputs are 16-bit signed Q1.15; its outputs are 17-bit signed values with 15 fractional bits.
+- Twiddle factors use the fixed-point representation specified in `fixed_point.md`.
+- Complex multiplication must preserve sufficient intermediate product width before rescaling.
+- Product slicing, rounding, stage scaling, and overflow policy must be documented in `fixed_point.md`.
+- Magnitude output is not automatically Q1.15. Its scale, width, and clipping behavior must be specified separately.
+
+The butterfly's 17-bit output does not imply that every FFT stage uses 17-bit values. The stage implementation must explicitly define how the widened values are consumed or converted.
+
+## 10. Interface Change Procedure
 
 Before changing a shared interface:
-1. Tell the other module owners.
-2. Update this document in the same branch/PR as the interface change.
-3. Update all affected module instantiations and testbenches.
-4. Run unit tests and the relevant integration simulation.
-5. Record any changed latency, ordering, or scaling assumptions.
+
+1. Notify the affected module owners.
+2. Update this document in the same branch or pull request as the interface change.
+3. Update affected module instantiations and testbenches.
+4. Run unit tests and relevant integration simulations.
+5. Record any changes to latency, ordering, scaling, or reset behavior.
+
+## 11. Current Implementation Status
+
+| Component | Status |
+|---|---|
+| Global data representation | Intended Q1.15 convention |
+| Butterfly interface | Finalized for initial implementation |
+| Butterfly arithmetic | To be implemented and tested |
+| Complex multiplier interface | To be defined |
+| R2SDF stage interface | To be defined and verified |
+| FFT core streaming interface | Provisional |
+| FFT output ordering | To be finalized |
+| FFT latency and frame control | To be verified |
+| Display interface | Provisional |
+| Board pin assignments | To be verified against the official Nexys-4 DDR constraints |

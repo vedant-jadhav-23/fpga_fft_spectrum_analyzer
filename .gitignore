@@ -7,11 +7,29 @@ vivado/*/*.ip_user_files/
 vivado/*/*.sim/
 vivado/*/xsim.dir/
 vivado/*/.Xil/
+vivado/project/.Xil/
+vivado/project/.cache/
+vivado/project/.hw/
+vivado/project/.runs/
+vivado/project/.sim/
+vivado/project/.ip_user_files/
+vivado/project/*.jou
+vivado/project/*.log
+vivado/project/*.str
+vivado/project/*.wdb
+vivado/project/*.vcd
+vivado/project/*.xsim
+vivado/project/*.backup.*
+vivado/project/NA/
+vivado/project/xsim.dir/
 *.jou
 *.log
 *.wdb
 *.str
 *.vcd
+
+# Generated reports
+vivado/reports/
 
 # Generated simulation output
 sim/waves/*
