@@ -1,4 +1,4 @@
-<CodeBlock language="verilog" editable>
+//<CodeBlock language="verilog" editable>
 `timescale 1ns / 1ps
 module tb_tone_generator;
 reg clk = 1'b0;

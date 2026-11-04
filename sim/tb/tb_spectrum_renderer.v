@@ -1,19 +1,20 @@
+
 `timescale 1ns/1ps
 
 module tb_spectrum_renderer;
 
-reg [9:0] pixel_x;
+    reg [9:0] pixel_x;
     reg [9:0] pixel_y;
     reg video_on;
     reg [15:0] magnitude_in;
 
-wire [5:0] bin_addr;
+    wire [5:0] bin_addr;
     wire bar_on;
     wire baseline_on;
 
     integer errors = 0;
 
-spectrum_renderer dut (
+    spectrum_renderer dut (
         .pixel_x(pixel_x),
         .pixel_y(pixel_y),
         .video_on(video_on),
@@ -23,58 +24,95 @@ spectrum_renderer dut (
         .baseline_on(baseline_on)
     );
 
-initial begin
-        // Bin 0 occupies x=0..7.
-        pixel_x = 4;
-        pixel_y = 240;
+    task check_result;
+        input expected_bar;
+        input expected_baseline;
+        input [5:0] expected_bin;
+        input [8*50-1:0] test_name;
+
+        begin
+            #1;
+
+            if (bar_on !== expected_bar ||
+                baseline_on !== expected_baseline ||
+                bin_addr !== expected_bin) begin
+
+                $display("FAIL: %0s", test_name);
+                $display("  bin=%0d bar=%b baseline=%b",
+                         bin_addr, bar_on, baseline_on);
+                errors = errors + 1;
+            end
+            else begin
+                $display("PASS: %0s", test_name);
+            end
+        end
+    endtask
+
+    initial begin
+        $display("Starting spectrum renderer tests...");
+
+        // Test 1: Bin 0, full magnitude, top of bar.
+        pixel_x = 0;
+        pixel_y = 40;
         video_on = 1;
         magnitude_in = 16'hFFFF;
-        #1;
+        check_result(1, 0, 0, "Bin 0 maximum-height bar");
 
-if (bin_addr != 0 || bar_on != 1) begin
-            $display("FAIL: expected full-height bar in bin 0");
-            errors = errors + 1;
-        end
+        // Test 2: Bin 1.
+        pixel_x = 10;
+        pixel_y = 200;
+        magnitude_in = 16'hFFFF;
+        check_result(1, 0, 1, "Bin 1 selection");
 
-// Bin 1 starts at x=8.
-        pixel_x = 12;
-        #1;
-        if (bin_addr != 1 || bar_on != 1) begin
-            $display("FAIL: expected bar in bin 1");
-            errors = errors + 1;
-        end
+        // Test 3: Horizontal gap.
+        pixel_x = 8;
+        pixel_y = 200;
+        magnitude_in = 16'hFFFF;
+        check_result(0, 0, 0, "Horizontal bar gap");
 
-// Zero magnitude must produce no bar.
+       // Test 4: Last bin, inside the bar area.
+pixel_x = 630;
+pixel_y = 200;
+magnitude_in = 16'hFFFF;
+check_result(1, 0, 63, "Bin 63 selection");
+
+        // Test 5: Zero magnitude.
+        pixel_x = 20;
+        pixel_y = 200;
         magnitude_in = 0;
-        #1;
-        if (bar_on != 0) begin
-            $display("FAIL: zero magnitude produced a bar");
-            errors = errors + 1;
-        end
+        check_result(0, 0, 2, "Zero magnitude");
 
-// Baseline is visible at y=440.
-        pixel_x = 100;
+        // Test 6: Baseline.
+        pixel_x = 20;
         pixel_y = 440;
-        #1;
-        if (baseline_on != 1) begin
-            $display("FAIL: expected baseline");
-            errors = errors + 1;
-        end
+        magnitude_in = 16'hFFFF;
+        check_result(0, 1, 2, "Baseline");
 
-// Outside the active video region must be blank.
+        // Test 7: Outside visible area.
+        pixel_x = 20;
+        pixel_y = 450;
+        magnitude_in = 16'hFFFF;
+        check_result(0, 0, 2, "Below baseline");
+
+        // Test 8: Video disabled.
+        pixel_x = 20;
+        pixel_y = 200;
         video_on = 0;
-        #1;
-        if (bar_on != 0 || baseline_on != 0) begin
-            $display("FAIL: rendering active while video_on is low");
-            errors = errors + 1;
-        end
+        magnitude_in = 16'hFFFF;
+        check_result(0, 0, 2, "Video disabled");
 
-if (errors == 0)
+        // Test 9: Off-screen horizontal coordinate.
+        pixel_x = 640;
+        pixel_y = 200;
+        video_on = 1;
+        check_result(0, 0, 0, "Outside horizontal screen");
+
+        if (errors == 0)
             $display("ALL SPECTRUM RENDERER TESTS PASSED");
         else
             $display("SPECTRUM RENDERER TESTS FAILED: %0d errors", errors);
 
-$finish;
+        $finish;
     end
 
 endmodule

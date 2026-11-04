@@ -47,8 +47,8 @@ module tb_sdf_stage;
     end
 
     initial begin
-        $readmemh("vectors/tb_sdf_stage_input.hex", input_vec);
-        $readmemh("vectors/tb_sdf_stage_expected.hex", expected_vec);
+$readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_input.hex", input_vec);
+$readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_expected.hex", expected_vec);
 
         repeat (3) @(negedge clk);
         rst = 1'b0;
