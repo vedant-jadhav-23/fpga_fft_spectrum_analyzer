@@ -1,146 +1,296 @@
 
 `timescale 1ns/1ps
 
-module tb_spectrum_renderer;
+module tb_sample_controller;
 
-    reg [9:0] pixel_x;
-    reg [9:0] pixel_y;
-    reg video_on;
-    reg [15:0] magnitude_in;
+    reg clk;
+    reg rst;
+    reg signed [15:0] sample_in;
+    reg sample_valid_in;
 
-    wire [5:0] bin_addr;
-    wire bar_on;
-    wire baseline_on;
+    wire signed [15:0] sample_out;
+    wire sample_valid_out;
+    wire frame_start_out;
+    wire frame_done_out;
 
     integer errors = 0;
+    integer accepted_samples = 0;
+    integer frame_start_count = 0;
+    integer frame_done_count = 0;
+    integer i;
 
-    spectrum_renderer dut (
-        .pixel_x(pixel_x),
-        .pixel_y(pixel_y),
-        .video_on(video_on),
-        .magnitude_in(magnitude_in),
-        .bin_addr(bin_addr),
-        .bar_on(bar_on),
-        .baseline_on(baseline_on)
+    sample_controller dut (
+        .clk(clk),
+        .rst(rst),
+        .sample_in(sample_in),
+        .sample_valid_in(sample_valid_in),
+        .sample_out(sample_out),
+        .sample_valid_out(sample_valid_out),
+        .frame_start_out(frame_start_out),
+        .frame_done_out(frame_done_out)
     );
 
-    task check_result;
-        input [5:0] expected_bin;
-        input expected_bar;
-        input expected_baseline;
-        input [200*8-1:0] test_name;
-        begin
-            #1;
+    // 100 MHz clock
+    initial begin
+        clk = 0;
+        forever #5 clk = ~clk;
+    end
 
-            if (bin_addr !== expected_bin ||
-                bar_on !== expected_bar ||
-                baseline_on !== expected_baseline) begin
+    // Count output events after each rising edge.
+    always @(posedge clk) begin
+        #1;
+        if (!rst) begin
+            if (sample_valid_out)
+                accepted_samples = accepted_samples + 1;
 
-                $display("FAIL: %0s", test_name);
-                $display("  Expected: bin=%0d bar=%b baseline=%b",
-                         expected_bin, expected_bar, expected_baseline);
-                $display("  Actual:   bin=%0d bar=%b baseline=%b",
-                         bin_addr, bar_on, baseline_on);
+            if (frame_start_out)
+                frame_start_count = frame_start_count + 1;
 
-                errors = errors + 1;
-            end
-            else begin
-                $display("PASS: %0s", test_name);
-            end
+            if (frame_done_out)
+                frame_done_count = frame_done_count + 1;
         end
-    endtask
+    end
 
     initial begin
+        rst = 1;
+        sample_in = 0;
+        sample_valid_in = 0;
 
-        // Initialize inputs.
-        pixel_x = 0;
-        pixel_y = 0;
-        video_on = 1;
-        magnitude_in = 0;
+        $display("======================================");
+        $display("SAMPLE CONTROLLER TESTBENCH");
+        $display("======================================");
 
-        // TEST 1: Bin 0, maximum magnitude.
-        pixel_x = 4;
-        pixel_y = 240;
-        magnitude_in = 16'hFFFF;
-        check_result(0, 1, 0, "Bin 0 maximum-height bar");
+        // TEST 1: Reset
+        repeat (3) @(posedge clk);
+        #2;
 
-        // TEST 2: Bin 1 begins at x=10.
-        pixel_x = 12;
-        pixel_y = 240;
-        magnitude_in = 16'hFFFF;
-        check_result(1, 1, 0, "Bin 1 bar");
+        if (sample_out == 0 &&
+            sample_valid_out == 0 &&
+            frame_start_out == 0 &&
+            frame_done_out == 0) begin
+            $display("PASS: Reset initializes all outputs");
+        end else begin
+            $display("FAIL: Reset initialization");
+            errors = errors + 1;
+        end
 
-        // TEST 3: Bin 63 at the final screen pixel.
-        pixel_x = 639;
-        pixel_y = 240;
-        magnitude_in = 16'hFFFF;
-        check_result(63, 1, 0, "Bin 63 final pixel");
+        rst = 0;
 
-        // TEST 4: Horizontal gap between bins.
-        pixel_x = 8;
-        pixel_y = 240;
-        magnitude_in = 16'hFFFF;
-        check_result(0, 0, 0, "Horizontal gap");
+        // TEST 2: First valid sample starts frame
+        @(negedge clk);
+        sample_in = 16'sd1000;
+        sample_valid_in = 1;
 
-        // TEST 5: Zero magnitude.
-        pixel_x = 4;
-        pixel_y = 240;
-        magnitude_in = 0;
-        check_result(0, 0, 0, "Zero magnitude");
+        @(posedge clk);
+        #2;
 
-        // TEST 6: Maximum-height bar begins at y=40.
-        pixel_x = 4;
-        pixel_y = 40;
-        magnitude_in = 16'hFFFF;
-        check_result(0, 1, 0, "Maximum bar upper boundary");
+        if (sample_out == 16'sd1000 &&
+            sample_valid_out == 1 &&
+            frame_start_out == 1 &&
+            frame_done_out == 0) begin
+            $display("PASS: First valid sample starts frame");
+        end else begin
+            $display("FAIL: First valid sample");
+            errors = errors + 1;
+        end
 
-        // TEST 7: Maximum-height bar ends at y=439.
-        pixel_y = 439;
-        check_result(0, 1, 0, "Maximum bar lower boundary");
+        // TEST 3: Second valid sample
+        @(negedge clk);
+        sample_in = 16'sd2000;
+        sample_valid_in = 1;
 
-        // TEST 8: Pixel above the bar.
-        pixel_y = 39;
-        check_result(0, 0, 0, "Pixel above maximum bar");
+        @(posedge clk);
+        #2;
 
-        // TEST 9: Pixel below the baseline.
-        pixel_y = 441;
-        check_result(0, 0, 0, "Pixel below baseline");
+        if (sample_out == 16'sd2000 &&
+            sample_valid_out == 1 &&
+            frame_start_out == 0 &&
+            frame_done_out == 0) begin
+            $display("PASS: Frame-start pulse lasts one cycle");
+        end else begin
+            $display("FAIL: Frame-start pulse width");
+            errors = errors + 1;
+        end
 
-        // TEST 10: Baseline at y=440.
-        pixel_x = 100;
-        pixel_y = 440;
-        magnitude_in = 16'hFFFF;
-        check_result(10, 0, 1, "Baseline position");
+        // TEST 4: Invalid sample is rejected
+        @(negedge clk);
+        sample_in = 16'sd3000;
+        sample_valid_in = 0;
 
-        // TEST 11: Screen boundary x=640.
-        pixel_x = 640;
-        pixel_y = 240;
-        magnitude_in = 16'hFFFF;
-        check_result(0, 0, 0, "Outside horizontal screen");
+        @(posedge clk);
+        #2;
 
-        // TEST 12: Video disabled.
-        pixel_x = 100;
-        pixel_y = 240;
-        video_on = 0;
-        check_result(10, 0, 0, "Video disabled");
+        if (sample_valid_out == 0 &&
+            frame_start_out == 0 &&
+            frame_done_out == 0 &&
+            sample_out == 16'sd2000) begin
+            $display("PASS: Invalid sample is rejected");
+        end else begin
+            $display("FAIL: Invalid sample handling");
+            errors = errors + 1;
+        end
 
-        // TEST 13: Minimum nonzero magnitude.
-        video_on = 1;
-        pixel_x = 4;
-        pixel_y = 440;
-        magnitude_in = 1;
-        check_result(0, 0, 1, "Minimum nonzero magnitude at baseline");
+        // TEST 5: Accept samples 3 through 63.
+        // Two valid samples have already been accepted.
+        for (i = 3; i <= 63; i = i + 1) begin
+            @(negedge clk);
+            sample_in = i;
+            sample_valid_in = 1;
 
-        // TEST 14: Small magnitude should not create a visible bar.
-        pixel_y = 439;
-        check_result(0, 0, 0, "Small magnitude below baseline");
+            @(posedge clk);
+            #2;
 
-        // Final result.
+            if (sample_valid_out !== 1'b1 ||
+                frame_start_out !== 1'b0 ||
+                frame_done_out !== 1'b0 ||
+                sample_out !== i) begin
+                $display("FAIL: Sample %0d handling", i);
+                errors = errors + 1;
+            end
+        end
+
+        $display("PASS: Samples 3 through 63 accepted in order");
+
+        // TEST 6: 64th accepted sample completes frame
+        @(negedge clk);
+        sample_in = 16'sd6400;
+        sample_valid_in = 1;
+
+        @(posedge clk);
+        #2;
+
+        if (sample_out == 16'sd6400 &&
+            sample_valid_out == 1 &&
+            frame_start_out == 0 &&
+            frame_done_out == 1) begin
+            $display("PASS: 64th sample completes frame");
+        end else begin
+            $display("FAIL: Frame completion");
+            errors = errors + 1;
+        end
+
+        // TEST 7: 65th accepted sample starts next frame
+        @(negedge clk);
+        sample_in = 16'sd7000;
+        sample_valid_in = 1;
+
+        @(posedge clk);
+        #2;
+
+        if (sample_out == 16'sd7000 &&
+            sample_valid_out == 1 &&
+            frame_start_out == 1 &&
+            frame_done_out == 0) begin
+            $display("PASS: Next frame starts after 64 samples");
+        end else begin
+            $display("FAIL: Next frame start");
+            errors = errors + 1;
+        end
+
+        // TEST 8: Invalid cycle does not change output
+        @(negedge clk);
+        sample_in = 16'sd8000;
+        sample_valid_in = 0;
+
+        @(posedge clk);
+        #2;
+
+        if (sample_valid_out == 0 &&
+            frame_start_out == 0 &&
+            frame_done_out == 0 &&
+            sample_out == 16'sd7000) begin
+            $display("PASS: Invalid cycle does not change output");
+        end else begin
+            $display("FAIL: Invalid cycle handling");
+            errors = errors + 1;
+        end
+
+        // TEST 9: Reset during operation
+        @(negedge clk);
+        rst = 1;
+        sample_valid_in = 0;
+
+        @(posedge clk);
+        #2;
+
+        if (sample_out == 0 &&
+            sample_valid_out == 0 &&
+            frame_start_out == 0 &&
+            frame_done_out == 0) begin
+            $display("PASS: Reset clears controller outputs");
+        end else begin
+            $display("FAIL: Reset during operation");
+            errors = errors + 1;
+        end
+
+        rst = 0;
+
+        // TEST 10: First sample after reset starts new frame
+        @(negedge clk);
+        sample_in = -16'sd1234;
+        sample_valid_in = 1;
+
+        @(posedge clk);
+        #2;
+
+        if (sample_out == -16'sd1234 &&
+            sample_valid_out == 1 &&
+            frame_start_out == 1 &&
+            frame_done_out == 0) begin
+            $display("PASS: First sample after reset starts new frame");
+        end else begin
+            $display("FAIL: First sample after reset");
+            errors = errors + 1;
+        end
+
+        // Stop stimulus
+        @(negedge clk);
+        sample_valid_in = 0;
+
+        @(posedge clk);
+        #2;
+
+        // TEST 11: Verify total event counts
+        if (accepted_samples == 66) begin
+            $display("PASS: Total accepted sample count = 66");
+        end else begin
+            $display("FAIL: Expected 66 accepted samples, got %0d",
+                     accepted_samples);
+            errors = errors + 1;
+        end
+
+        if (frame_start_count == 3) begin
+            $display("PASS: Total frame-start pulse count = 3");
+        end else begin
+            $display("FAIL: Expected 3 frame-start pulses, got %0d",
+                     frame_start_count);
+            errors = errors + 1;
+        end
+
+        if (frame_done_count == 1) begin
+            $display("PASS: Total frame-done pulse count = 1");
+        end else begin
+            $display("FAIL: Expected 1 frame-done pulse, got %0d",
+                     frame_done_count);
+            errors = errors + 1;
+        end
+
+        // Final results
+        $display("");
+        $display("======================================");
+        $display("FINAL RESULTS");
+        $display("======================================");
+        $display("Accepted output samples: %0d", accepted_samples);
+        $display("Frame start pulses: %0d", frame_start_count);
+        $display("Frame done pulses: %0d", frame_done_count);
+        $display("Errors: %0d", errors);
+
         if (errors == 0)
-            $display("ALL SPECTRUM RENDERER TESTS PASSED");
+            $display("ALL SAMPLE CONTROLLER TESTS PASSED");
         else
-            $display("SPECTRUM RENDERER TESTS FAILED: %0d errors",
-                     errors);
+            $display("SAMPLE CONTROLLER TESTS FAILED");
+
+        $display("======================================");
 
         $finish;
     end
