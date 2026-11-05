@@ -1,4 +1,6 @@
 
+`timescale 1ns/1ps
+
 module complex_mult (
     input  wire signed [15:0] a_real,
     input  wire signed [15:0] a_imag,
@@ -27,10 +29,13 @@ module complex_mult (
     assign real_wide = {ac[31], ac} - {bd[31], bd};
     assign imag_wide = {ad[31], ad} + {bc[31], bc};
 
-    // Signed rounding and saturation.
-    // Positive values use a bias of 16384.
-    // Negative values use a bias of 16383.
-    // Arithmetic right shift implements floor division.
+    // Q1.15 rounding and saturation.
+    //
+    // Positive values: bias 16384.
+    // Negative values: bias 16383.
+    // Arithmetic shift implements floor division.
+    // The result is rounded to nearest, ties away from zero.
+
     function signed [15:0] round_sat_q15;
         input signed [32:0] value;
 
@@ -42,18 +47,28 @@ module complex_mult (
             extended_value = {value[32], value};
 
             if (value[32])
-                rounded_input = extended_value + 34'sd16383;
+                rounded_input =
+                    extended_value + 34'sd16383;
             else
-                rounded_input = extended_value + 34'sd16384;
+                rounded_input =
+                    extended_value + 34'sd16384;
 
             rounded_value = rounded_input >>> 15;
 
-            if (rounded_value > 19'sd32767)
-                round_sat_q15 = 16'sh7fff;
-            else if (rounded_value < -19'sd32768)
-                round_sat_q15 = 16'sh8000;
-            else
+            // Check whether the result fits in signed 16-bit range.
+            if ((rounded_value[18:16] == 3'b000) &&
+                (rounded_value[15] == 1'b0))
                 round_sat_q15 = rounded_value[15:0];
+
+            else if ((rounded_value[18:16] == 3'b111) &&
+                     (rounded_value[15] == 1'b1))
+                round_sat_q15 = rounded_value[15:0];
+
+            else if (rounded_value[18] == 1'b0)
+                round_sat_q15 = 16'sh7fff;
+
+            else
+                round_sat_q15 = 16'sh8000;
         end
     endfunction
 

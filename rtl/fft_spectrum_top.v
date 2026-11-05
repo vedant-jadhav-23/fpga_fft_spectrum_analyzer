@@ -16,6 +16,24 @@ module fft_spectrum_top (
     wire sample_tick;
     wire pixel_tick;
 
+    // ========================================================
+    // 1. TWO-STAGE SWITCH SYNCHRONIZER
+    // ========================================================
+
+    (* ASYNC_REG = "TRUE" *) reg [6:0] sw_meta;
+    (* ASYNC_REG = "TRUE" *) reg [6:0] sw_sync;
+
+    always @(posedge clk100) begin
+        if (rst) begin
+            sw_meta <= 7'b0;
+            sw_sync <= 7'b0;
+        end else begin
+            sw_meta <= sw;
+            sw_sync <= sw_meta;
+        end
+    end
+
+    // Use synchronized switches throughout the design.
     wire signed [15:0] tone_sample;
     wire tone_valid;
 
@@ -33,6 +51,8 @@ module fft_spectrum_top (
     wire [5:0] fft_output_bin;
 
     wire [15:0] magnitude_value;
+    wire magnitude_valid;
+    wire [5:0] magnitude_bin;
     wire [15:0] buffer_magnitude;
     wire buffer_frame_ready;
 
@@ -40,23 +60,36 @@ module fft_spectrum_top (
     wire [9:0] pixel_y;
     wire video_on;
 
-    // Delayed VGA coordinates: align with synchronous buffer read
+    // Delayed VGA coordinates.
     reg [9:0] pixel_x_d;
     reg [9:0] pixel_y_d;
-    reg       video_on_d;
+    reg video_on_d;
 
     wire [5:0] buffer_read_addr;
-    wire [5:0] renderer_bin_addr;
 
     wire bar_on;
     wire baseline_on;
 
-    // Read the bin corresponding to the current VGA pixel.
-    // Each bin occupies 10 horizontal pixels.
+    wire [3:0] color_r, color_g, color_b;
+    reg [3:0] vga_red_q, vga_green_q, vga_blue_q;
+
+    // VGA output pipeline alignment.
+    localparam integer PIX_LAT = 5;
+
+    reg [PIX_LAT-1:0] hsync_pipe, vsync_pipe;
+    wire hsync_raw, vsync_raw;
+
+    // ========================================================
+    // 2. SPECTRUM BUFFER READ ADDRESS
+    // ========================================================
+
     assign buffer_read_addr =
         (pixel_x < 10'd640) ? (pixel_x / 10) : 6'd63;
 
-    // 1. Clock enable generator
+    // ========================================================
+    // 3. CLOCK ENABLE GENERATOR
+    // ========================================================
+
     clock_enable_gen clock_enable_inst (
         .clk(clk100),
         .rst(rst),
@@ -64,19 +97,25 @@ module fft_spectrum_top (
         .pixel_tick(pixel_tick)
     );
 
-    // 2. Tone generator
+    // ========================================================
+    // 4. TONE GENERATOR
+    // ========================================================
+
     tone_generator tone_generator_inst (
         .clk(clk100),
         .rst(rst),
         .sample_tick(sample_tick),
-        .tone_bin(sw[5:0]),
+        .tone_bin(sw_sync[5:0]),
         .sample_out(tone_sample),
         .sample_valid(tone_valid)
     );
 
-    // 3. Input multiplexer
+    // ========================================================
+    // 5. INPUT MULTIPLEXER
+    // ========================================================
+
     input_mux input_mux_inst (
-        .source_select(sw[6]),
+        .source_select(sw_sync[6]),
         .tone_sample_in(tone_sample),
         .tone_valid_in(tone_valid),
         .mic_sample_in(16'sd0),
@@ -85,7 +124,10 @@ module fft_spectrum_top (
         .sample_valid_out(selected_valid)
     );
 
-    // 4. Sample controller
+    // ========================================================
+    // 6. SAMPLE CONTROLLER
+    // ========================================================
+
     sample_controller sample_controller_inst (
         .clk(clk100),
         .rst(rst),
@@ -97,7 +139,10 @@ module fft_spectrum_top (
         .frame_done_out(frame_done)
     );
 
-    // 5. FFT core
+    // ========================================================
+    // 7. FFT CORE
+    // ========================================================
+
     fft64_core fft64_core_inst (
         .clk(clk100),
         .rst(rst),
@@ -110,40 +155,56 @@ module fft_spectrum_top (
         .output_bin(fft_output_bin)
     );
 
-    // 6. Magnitude calculator
-    magnitude magnitude_inst (
+    // ========================================================
+    // 8. MAGNITUDE PIPELINE
+    // ========================================================
+
+    magnitude_pipe magnitude_inst (
+        .clk(clk100),
+        .rst(rst),
         .fft_real(fft_real),
         .fft_imag(fft_imag),
-        .magnitude_out(magnitude_value)
+        .in_valid(fft_output_valid),
+        .in_bin(fft_output_bin),
+        .magnitude_out(magnitude_value),
+        .out_valid(magnitude_valid),
+        .out_bin(magnitude_bin)
     );
 
-    // 7. Spectrum buffer
+    // ========================================================
+    // 9. SPECTRUM BUFFER
+    // ========================================================
+
     spectrum_buffer spectrum_buffer_inst (
         .clk(clk100),
         .rst(rst),
-        .fft_valid(fft_output_valid),
-        .output_bin(fft_output_bin),
+        .fft_valid(magnitude_valid),
+        .output_bin(magnitude_bin),
         .magnitude_in(magnitude_value),
         .read_addr(buffer_read_addr),
         .magnitude_out(buffer_magnitude),
         .frame_ready(buffer_frame_ready)
     );
 
-    // 8. VGA synchronization
+    // ========================================================
+    // 10. VGA SYNCHRONIZATION
+    // ========================================================
+
     vga_sync vga_sync_inst (
         .clk(clk100),
         .rst(rst),
         .pixel_tick(pixel_tick),
-        .hsync(vga_hsync),
-        .vsync(vga_vsync),
+        .hsync(hsync_raw),
+        .vsync(vsync_raw),
         .video_on(video_on),
         .pixel_x(pixel_x),
         .pixel_y(pixel_y)
     );
 
-    // 9. Delay VGA coordinates by one master-clock cycle.
-    // The buffer reads synchronously, so its output corresponds
-    // to the coordinates captured on the same clock edge.
+    // ========================================================
+    // 11. VGA COORDINATE PIPELINE
+    // ========================================================
+
     always @(posedge clk100) begin
         if (rst) begin
             pixel_x_d <= 10'd0;
@@ -156,25 +217,67 @@ module fft_spectrum_top (
         end
     end
 
-    // 10. Spectrum renderer
+    // ========================================================
+    // 12. SPECTRUM RENDERER
+    // ========================================================
+
     spectrum_renderer spectrum_renderer_inst (
+        .clk(clk100),
         .pixel_x(pixel_x_d),
         .pixel_y(pixel_y_d),
         .video_on(video_on_d && buffer_frame_ready),
         .magnitude_in(buffer_magnitude),
-        .bin_addr(renderer_bin_addr),
         .bar_on(bar_on),
         .baseline_on(baseline_on)
     );
 
-    // 11. VGA color generator
+    // ========================================================
+    // 13. VGA COLOR GENERATOR
+    // ========================================================
+
     vga_color vga_color_inst (
-        .video_on(video_on_d && buffer_frame_ready),
+        .video_on(1'b1),
         .bar_on(bar_on),
         .baseline_on(baseline_on),
-        .vga_red(vga_red),
-        .vga_green(vga_green),
-        .vga_blue(vga_blue)
+        .vga_red(color_r),
+        .vga_green(color_g),
+        .vga_blue(color_b)
     );
+
+    // ========================================================
+    // 14. REGISTERED VGA OUTPUTS
+    // ========================================================
+
+    always @(posedge clk100) begin
+        if (rst) begin
+            vga_red_q   <= 4'h0;
+            vga_green_q <= 4'h0;
+            vga_blue_q  <= 4'h0;
+
+            hsync_pipe <= {PIX_LAT{1'b1}};
+            vsync_pipe <= {PIX_LAT{1'b1}};
+        end else begin
+            vga_red_q   <= color_r;
+            vga_green_q <= color_g;
+            vga_blue_q  <= color_b;
+
+            hsync_pipe <= {
+                hsync_pipe[PIX_LAT-2:0],
+                hsync_raw
+            };
+
+            vsync_pipe <= {
+                vsync_pipe[PIX_LAT-2:0],
+                vsync_raw
+            };
+        end
+    end
+
+    assign vga_red   = vga_red_q;
+    assign vga_green = vga_green_q;
+    assign vga_blue  = vga_blue_q;
+
+    assign vga_hsync = hsync_pipe[PIX_LAT-1];
+    assign vga_vsync = vsync_pipe[PIX_LAT-1];
 
 endmodule

@@ -1,8 +1,12 @@
 `timescale 1ns/1ps
 
+// Updated for the multicycle sdf_stage: valid inputs must be >= 6 clocks apart.
+// Every vector cycle (valid or bubble) is held for 1 clock followed by
+// SPACING-1 idle clocks. Expected vectors are unchanged (they are per accepted sample).
 module tb_sdf_stage;
     localparam integer INPUT_CYCLES = 128;
     localparam integer EXPECTED_OUTPUTS = 92;
+    localparam integer SPACING = 6;      // clocks per input vector
 
     reg clk = 1'b0;
     reg rst = 1'b1;
@@ -47,8 +51,9 @@ module tb_sdf_stage;
     end
 
     initial begin
-$readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_input.hex", input_vec);
-$readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_expected.hex", expected_vec);
+        // Path: set to wherever generate_reference_vectors.py wrote the .hex files.
+        $readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_input.hex", input_vec);
+        $readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_expected.hex", expected_vec);
 
         repeat (3) @(negedge clk);
         rst = 1'b0;
@@ -58,6 +63,12 @@ $readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_expe
             din_valid = input_vec[i][32];
             din_r = $signed(input_vec[i][31:16]);
             din_i = $signed(input_vec[i][15:0]);
+            repeat (SPACING-1) begin
+                @(negedge clk);
+                din_valid = 1'b0;
+                din_r = 16'sd0;
+                din_i = 16'sd0;
+            end
         end
 
         @(negedge clk);
@@ -65,7 +76,8 @@ $readmemh("D:/dcd_project/fpga_fft_spectrum_analyzer-1/vectors/tb_sdf_stage_expe
         din_r = 16'sd0;
         din_i = 16'sd0;
 
-        repeat (3) @(posedge clk);
+        // Drain the 6-clock stage latency.
+        repeat (12) @(posedge clk);
         #2;
         if (output_count != EXPECTED_OUTPUTS) begin
             $display("FAIL: expected %0d stage outputs, observed %0d",
