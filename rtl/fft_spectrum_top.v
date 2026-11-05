@@ -40,9 +40,21 @@ module fft_spectrum_top (
     wire [9:0] pixel_y;
     wire video_on;
 
-    wire [5:0] bin_addr;
+    // Delayed VGA coordinates: align with synchronous buffer read
+    reg [9:0] pixel_x_d;
+    reg [9:0] pixel_y_d;
+    reg       video_on_d;
+
+    wire [5:0] buffer_read_addr;
+    wire [5:0] renderer_bin_addr;
+
     wire bar_on;
     wire baseline_on;
+
+    // Read the bin corresponding to the current VGA pixel.
+    // Each bin occupies 10 horizontal pixels.
+    assign buffer_read_addr =
+        (pixel_x < 10'd640) ? (pixel_x / 10) : 6'd63;
 
     // 1. Clock enable generator
     clock_enable_gen clock_enable_inst (
@@ -112,7 +124,7 @@ module fft_spectrum_top (
         .fft_valid(fft_output_valid),
         .output_bin(fft_output_bin),
         .magnitude_in(magnitude_value),
-        .read_addr(bin_addr),
+        .read_addr(buffer_read_addr),
         .magnitude_out(buffer_magnitude),
         .frame_ready(buffer_frame_ready)
     );
@@ -129,20 +141,35 @@ module fft_spectrum_top (
         .pixel_y(pixel_y)
     );
 
-    // 9. Spectrum renderer
+    // 9. Delay VGA coordinates by one master-clock cycle.
+    // The buffer reads synchronously, so its output corresponds
+    // to the coordinates captured on the same clock edge.
+    always @(posedge clk100) begin
+        if (rst) begin
+            pixel_x_d <= 10'd0;
+            pixel_y_d <= 10'd0;
+            video_on_d <= 1'b0;
+        end else begin
+            pixel_x_d <= pixel_x;
+            pixel_y_d <= pixel_y;
+            video_on_d <= video_on;
+        end
+    end
+
+    // 10. Spectrum renderer
     spectrum_renderer spectrum_renderer_inst (
-        .pixel_x(pixel_x),
-        .pixel_y(pixel_y),
-        .video_on(video_on),
+        .pixel_x(pixel_x_d),
+        .pixel_y(pixel_y_d),
+        .video_on(video_on_d && buffer_frame_ready),
         .magnitude_in(buffer_magnitude),
-        .bin_addr(bin_addr),
+        .bin_addr(renderer_bin_addr),
         .bar_on(bar_on),
         .baseline_on(baseline_on)
     );
 
-    // 10. VGA color generator
+    // 11. VGA color generator
     vga_color vga_color_inst (
-        .video_on(video_on),
+        .video_on(video_on_d && buffer_frame_ready),
         .bar_on(bar_on),
         .baseline_on(baseline_on),
         .vga_red(vga_red),

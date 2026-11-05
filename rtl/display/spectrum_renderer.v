@@ -1,3 +1,4 @@
+
 `timescale 1ns/1ps
 
 module spectrum_renderer #(
@@ -12,7 +13,6 @@ module spectrum_renderer #(
     input  wire [9:0]  pixel_y,
     input  wire        video_on,
 
-    // Magnitude of the bin selected for the current pixel
     input  wire [15:0] magnitude_in,
 
     output reg  [5:0]  bin_addr,
@@ -20,32 +20,45 @@ module spectrum_renderer #(
     output reg         baseline_on
 );
 
-    localparam integer PIXELS_PER_BIN = SCREEN_WIDTH / NUM_BINS;
+    localparam integer PIXELS_PER_BIN =
+        SCREEN_WIDTH / NUM_BINS;
 
+    reg [31:0] magnitude_product;
     reg [15:0] scaled_height;
 
     always @(*) begin
+
         bin_addr = pixel_x / PIXELS_PER_BIN;
+
         bar_on = 1'b0;
         baseline_on = 1'b0;
-        scaled_height = 0;
 
-        // Scale 16-bit magnitude to the display height.
-        // This maps 0..65535 to 0..MAX_BAR_HEIGHT.
+        magnitude_product = 32'd0;
+        scaled_height = 16'd0;
+
+        // Explicitly widen multiplication to 32 bits.
+        magnitude_product =
+            {16'd0, magnitude_in} * MAX_BAR_HEIGHT;
+
+        // Scale magnitude to maximum bar height.
         scaled_height =
-            (magnitude_in * MAX_BAR_HEIGHT) / 65535;
+            magnitude_product / 65535;
 
         if (video_on) begin
+
+            // Draw horizontal baseline.
             if ((pixel_y == BASELINE_Y) &&
                 (pixel_x < SCREEN_WIDTH))
                 baseline_on = 1'b1;
 
+            // Draw spectrum bars.
             if ((pixel_x < SCREEN_WIDTH) &&
                 (pixel_y < BASELINE_Y) &&
                 ((pixel_x % PIXELS_PER_BIN) < BAR_WIDTH) &&
                 (pixel_y >= BASELINE_Y - scaled_height) &&
                 (scaled_height != 0))
                 bar_on = 1'b1;
+
         end
     end
 
