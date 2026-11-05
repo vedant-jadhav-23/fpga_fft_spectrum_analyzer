@@ -1,113 +1,146 @@
 
 `timescale 1ns/1ps
 
-module tb_sample_controller;
+module tb_spectrum_renderer;
 
-    reg clk = 0;
-    reg rst = 1;
-    reg signed [15:0] sample_in = 0;
-    reg sample_valid_in = 0;
+    reg [9:0] pixel_x;
+    reg [9:0] pixel_y;
+    reg video_on;
+    reg [15:0] magnitude_in;
 
-    wire signed [15:0] sample_out;
-    wire sample_valid_out;
-    wire frame_start_out;
-    wire frame_done_out;
+    wire [5:0] bin_addr;
+    wire bar_on;
+    wire baseline_on;
 
-    integer i;
     integer errors = 0;
-    integer valid_count = 0;
-    integer start_count = 0;
-    integer done_count = 0;
 
-    sample_controller dut (
-        .clk(clk),
-        .rst(rst),
-        .sample_in(sample_in),
-        .sample_valid_in(sample_valid_in),
-        .sample_out(sample_out),
-        .sample_valid_out(sample_valid_out),
-        .frame_start_out(frame_start_out),
-        .frame_done_out(frame_done_out)
+    spectrum_renderer dut (
+        .pixel_x(pixel_x),
+        .pixel_y(pixel_y),
+        .video_on(video_on),
+        .magnitude_in(magnitude_in),
+        .bin_addr(bin_addr),
+        .bar_on(bar_on),
+        .baseline_on(baseline_on)
     );
 
-    always #5 clk = ~clk;
-
-    // Sample registered outputs after nonblocking assignments settle.
-    always @(negedge clk) begin
-        if (!rst) begin
-            if (sample_valid_out) begin
-                valid_count = valid_count + 1;
-
-                if (sample_out !== $signed(valid_count - 1)) begin
-                    // Data sequence is checked in the main stimulus below.
-                end
-            end
-
-            if (frame_start_out)
-                start_count = start_count + 1;
-
-            if (frame_done_out)
-                done_count = done_count + 1;
-        end
-    end
-
-    task send_sample;
-        input signed [15:0] value;
-        input valid;
+    task check_result;
+        input [5:0] expected_bin;
+        input expected_bar;
+        input expected_baseline;
+        input [200*8-1:0] test_name;
         begin
-            @(negedge clk);
-            sample_in = value;
-            sample_valid_in = valid;
+            #1;
+
+            if (bin_addr !== expected_bin ||
+                bar_on !== expected_bar ||
+                baseline_on !== expected_baseline) begin
+
+                $display("FAIL: %0s", test_name);
+                $display("  Expected: bin=%0d bar=%b baseline=%b",
+                         expected_bin, expected_bar, expected_baseline);
+                $display("  Actual:   bin=%0d bar=%b baseline=%b",
+                         bin_addr, bar_on, baseline_on);
+
+                errors = errors + 1;
+            end
+            else begin
+                $display("PASS: %0s", test_name);
+            end
         end
     endtask
 
     initial begin
-        // Reset the controller.
-        repeat (2) @(negedge clk);
-        rst = 0;
 
-        // Send 10 samples with a gap to confirm that only valid
-        // samples are counted.
-        for (i = 0; i < 10; i = i + 1)
-            send_sample(i * 100, 1'b1);
+        // Initialize inputs.
+        pixel_x = 0;
+        pixel_y = 0;
+        video_on = 1;
+        magnitude_in = 0;
 
-        send_sample(16'sd1234, 1'b0);
+        // TEST 1: Bin 0, maximum magnitude.
+        pixel_x = 4;
+        pixel_y = 240;
+        magnitude_in = 16'hFFFF;
+        check_result(0, 1, 0, "Bin 0 maximum-height bar");
 
-        // Complete the first frame: 54 more valid samples.
-        for (i = 10; i < 64; i = i + 1)
-            send_sample(i * 100, 1'b1);
+        // TEST 2: Bin 1 begins at x=10.
+        pixel_x = 12;
+        pixel_y = 240;
+        magnitude_in = 16'hFFFF;
+        check_result(1, 1, 0, "Bin 1 bar");
 
-        // Start the next frame with one valid sample.
-        send_sample(16'sd777, 1'b1);
+        // TEST 3: Bin 63 at the final screen pixel.
+        pixel_x = 639;
+        pixel_y = 240;
+        magnitude_in = 16'hFFFF;
+        check_result(63, 1, 0, "Bin 63 final pixel");
 
-        // Stop input and allow registered outputs to settle.
-        @(negedge clk);
-        sample_valid_in = 0;
-        sample_in = 0;
-        repeat (2) @(negedge clk);
+        // TEST 4: Horizontal gap between bins.
+        pixel_x = 8;
+        pixel_y = 240;
+        magnitude_in = 16'hFFFF;
+        check_result(0, 0, 0, "Horizontal gap");
 
-        if (valid_count != 65) begin
-            $display("FAIL: expected 65 valid outputs, got %0d",
-                     valid_count);
-            errors = errors + 1;
-        end
+        // TEST 5: Zero magnitude.
+        pixel_x = 4;
+        pixel_y = 240;
+        magnitude_in = 0;
+        check_result(0, 0, 0, "Zero magnitude");
 
-        if (start_count != 2) begin
-            $display("FAIL: expected 2 frame-start pulses, got %0d",
-                     start_count);
-            errors = errors + 1;
-        end
+        // TEST 6: Maximum-height bar begins at y=40.
+        pixel_x = 4;
+        pixel_y = 40;
+        magnitude_in = 16'hFFFF;
+        check_result(0, 1, 0, "Maximum bar upper boundary");
 
-        if (done_count != 1) begin
-            $display("FAIL: expected 1 frame-done pulse, got %0d",
-                     done_count);
-            errors = errors + 1;
-        end
+        // TEST 7: Maximum-height bar ends at y=439.
+        pixel_y = 439;
+        check_result(0, 1, 0, "Maximum bar lower boundary");
 
+        // TEST 8: Pixel above the bar.
+        pixel_y = 39;
+        check_result(0, 0, 0, "Pixel above maximum bar");
+
+        // TEST 9: Pixel below the baseline.
+        pixel_y = 441;
+        check_result(0, 0, 0, "Pixel below baseline");
+
+        // TEST 10: Baseline at y=440.
+        pixel_x = 100;
+        pixel_y = 440;
+        magnitude_in = 16'hFFFF;
+        check_result(10, 0, 1, "Baseline position");
+
+        // TEST 11: Screen boundary x=640.
+        pixel_x = 640;
+        pixel_y = 240;
+        magnitude_in = 16'hFFFF;
+        check_result(0, 0, 0, "Outside horizontal screen");
+
+        // TEST 12: Video disabled.
+        pixel_x = 100;
+        pixel_y = 240;
+        video_on = 0;
+        check_result(10, 0, 0, "Video disabled");
+
+        // TEST 13: Minimum nonzero magnitude.
+        video_on = 1;
+        pixel_x = 4;
+        pixel_y = 440;
+        magnitude_in = 1;
+        check_result(0, 0, 1, "Minimum nonzero magnitude at baseline");
+
+        // TEST 14: Small magnitude should not create a visible bar.
+        pixel_y = 439;
+        check_result(0, 0, 0, "Small magnitude below baseline");
+
+        // Final result.
         if (errors == 0)
-            $display("ALL SAMPLE CONTROLLER TESTS PASSED");
+            $display("ALL SPECTRUM RENDERER TESTS PASSED");
         else
-            $display("SAMPLE CONTROLLER TESTS FAILED: %0d errors", errors);
+            $display("SPECTRUM RENDERER TESTS FAILED: %0d errors",
+                     errors);
 
         $finish;
     end

@@ -4,16 +4,16 @@
 module vga_sync (
     input  wire       clk,
     input  wire       rst,
+    input  wire       pixel_tick,
 
-    output reg [9:0]  pixel_x,
-    output reg [9:0]  pixel_y,
     output wire       hsync,
     output wire       vsync,
-    output wire       video_on
+    output wire       video_on,
+    output wire [9:0] pixel_x,
+    output wire [9:0] pixel_y
 );
 
-    // 640x480 VGA timing at approximately 60 Hz.
-    // Pixel clock should be approximately 25.175 MHz.
+    // 640x480 VGA timing parameters.
     localparam H_VISIBLE = 640;
     localparam H_FRONT   = 16;
     localparam H_SYNC    = 96;
@@ -29,38 +29,43 @@ module vga_sync (
     reg [9:0] h_count;
     reg [9:0] v_count;
 
+    // Counters advance only on the pixel clock enable.
     always @(posedge clk) begin
         if (rst) begin
-            h_count <= 0;
-            v_count <= 0;
-        end else begin
+            h_count <= 10'd0;
+            v_count <= 10'd0;
+        end
+        else if (pixel_tick) begin
             if (h_count == H_TOTAL - 1) begin
-                h_count <= 0;
+                h_count <= 10'd0;
 
                 if (v_count == V_TOTAL - 1)
-                    v_count <= 0;
+                    v_count <= 10'd0;
                 else
                     v_count <= v_count + 1'b1;
-            end else begin
+            end
+            else begin
                 h_count <= h_count + 1'b1;
             end
         end
     end
 
-    // Coordinates identify the current timing position.
-    always @(*) begin
-        pixel_x = h_count;
-        pixel_y = v_count;
-    end
+    // Horizontal and vertical synchronization.
+    assign hsync = ~(
+        h_count >= (H_VISIBLE + H_FRONT) &&
+        h_count <  (H_VISIBLE + H_FRONT + H_SYNC)
+    );
 
-    // VGA sync pulses are active-low.
-    assign hsync = ~((h_count >= H_VISIBLE + H_FRONT) &&
-                     (h_count <  H_VISIBLE + H_FRONT + H_SYNC));
+    assign vsync = ~(
+        v_count >= (V_VISIBLE + V_FRONT) &&
+        v_count <  (V_VISIBLE + V_FRONT + V_SYNC)
+    );
 
-    assign vsync = ~((v_count >= V_VISIBLE + V_FRONT) &&
-                     (v_count <  V_VISIBLE + V_FRONT + V_SYNC));
-
+    // Visible display region.
     assign video_on = (h_count < H_VISIBLE) &&
                       (v_count < V_VISIBLE);
+
+    assign pixel_x = h_count;
+    assign pixel_y = v_count;
 
 endmodule
