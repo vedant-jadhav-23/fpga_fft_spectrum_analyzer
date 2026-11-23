@@ -1,4 +1,3 @@
-
 `timescale 1ns/1ps
 
 module fft_spectrum_top (
@@ -6,12 +5,20 @@ module fft_spectrum_top (
     input  wire       rst,
     input  wire [6:0] sw,
 
+    // Onboard ADMP421 PDM microphone
+    output wire       m_clk,
+    input  wire       m_data,
+    output wire       m_lrsel,
+
     output wire       vga_hsync,
     output wire       vga_vsync,
     output wire [3:0] vga_red,
     output wire [3:0] vga_green,
     output wire [3:0] vga_blue
 );
+
+    // Microphone gain: extra gain of 2^MIC_GAIN_BOOST (0..12). Tune on hardware.
+    localparam integer MIC_GAIN_BOOST = 6;
 
     // ========================================================
     // 1. RESET SYNCHRONIZER
@@ -55,6 +62,11 @@ module fft_spectrum_top (
 
     wire signed [15:0] tone_sample;
     wire tone_valid;
+
+    wire signed [15:0] mic_sample;
+    wire mic_valid;
+    wire pdm_bit;
+    wire pdm_valid;
 
     wire signed [15:0] selected_sample;
     wire selected_valid;
@@ -138,15 +150,42 @@ module fft_spectrum_top (
     );
 
     // ========================================================
-    // 8. INPUT MULTIPLEXER
+    // 8A. MICROPHONE: PDM INTERFACE (2 MHz M_CLK, left channel)
+    // ========================================================
+
+    mic_pdm_interface #(.CLK_DIV(50)) mic_pdm_inst (
+        .clk         (clk100),
+        .rst         (rst_sync),
+        .m_data_in   (m_data),
+        .m_clk_out   (m_clk),
+        .m_lrsel_out (m_lrsel),
+        .pdm_bit     (pdm_bit),
+        .pdm_valid   (pdm_valid)
+    );
+
+    // ========================================================
+    // 8B. MICROPHONE: DECIMATOR (2 MHz PDM -> 8 kHz PCM)
+    // ========================================================
+
+    mic_decimator #(.GAIN_BOOST(MIC_GAIN_BOOST)) mic_decimator_inst (
+        .clk            (clk100),
+        .rst            (rst_sync),
+        .pdm_bit        (pdm_bit),
+        .pdm_valid      (pdm_valid),
+        .mic_sample_out (mic_sample),
+        .mic_valid_out  (mic_valid)
+    );
+
+    // ========================================================
+    // 8C. INPUT MULTIPLEXER (SW6: 0 = tone, 1 = microphone)
     // ========================================================
 
     input_mux input_mux_inst (
         .source_select  (sw_sync[6]),
         .tone_sample_in (tone_sample),
         .tone_valid_in  (tone_valid),
-        .mic_sample_in  (16'sd0),
-        .mic_valid_in   (1'b0),
+        .mic_sample_in  (mic_sample),
+        .mic_valid_in   (mic_valid),
         .sample_out     (selected_sample),
         .sample_valid_out(selected_valid)
     );
@@ -265,7 +304,7 @@ module fft_spectrum_top (
     vga_color vga_color_inst (
         .video_on    (1'b1),
         .bar_on      (bar_on),
-        .baseline_on(baseline_on),
+        .baseline_on (baseline_on),
         .vga_red     (color_r),
         .vga_green   (color_g),
         .vga_blue    (color_b)

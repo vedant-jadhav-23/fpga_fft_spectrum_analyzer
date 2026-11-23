@@ -13,6 +13,10 @@ module tb_fft_spectrum_top;
     wire [3:0] vga_green;
     wire [3:0] vga_blue;
 
+    reg  m_data_tb = 1'b0;
+    wire m_clk_tb;
+    wire m_lrsel_tb;
+
     integer fft_count;
     integer visible_count;
     integer baseline_coordinate_count;
@@ -41,6 +45,9 @@ module tb_fft_spectrum_top;
         .clk100(clk100),
         .rst(rst),
         .sw(sw),
+        .m_clk(m_clk_tb),
+        .m_data(m_data_tb),
+        .m_lrsel(m_lrsel_tb),
         .vga_hsync(vga_hsync),
         .vga_vsync(vga_vsync),
         .vga_red(vga_red),
